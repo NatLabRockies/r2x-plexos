@@ -6,6 +6,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 from infrasys.time_series_models import NonSequentialTimeSeries, SingleTimeSeries
 from loguru import logger
 from plexosdb import ClassEnum, PlexosDB
@@ -36,6 +37,7 @@ from .utils_exporter import (
     generate_csv_filename,
     get_hydro_budget_property_name,
     get_output_directory,
+    time_series_timestamps_match,
 )
 from .utils_mappings import (
     FIXED_TS_PROP,
@@ -98,6 +100,7 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
         self.weather_year: int | None = None
         self.plexos_scenario: str = "default"
         self.db: PlexosDB | None = None
+        self._exported_time_series_files: set[str] = set()
         self.defaults: dict[str, Any] = PLEXOSConfig.load_defaults()
         # Reverse map built once from category-groups: normalised category → group name.
         # Avoids rebuilding a temporary dict on every component property lookup.
@@ -322,8 +325,6 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
         It skips simulation configuration objects (Model, Horizon) as those are handled in setup_configuration().
         It does NOT add properties or memberships - those are added in postprocess_export().
         """
-        from itertools import groupby
-
         if self.db is None:
             return Err("Database not initialized")
 
@@ -446,16 +447,7 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
         return Ok(None)
 
     def _deduplicate_property_records(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Remove duplicate property records before bulk insert.
-
-        `plexosdb.add_properties_from_records` identifies rows by
-        `(name, property, value)` for scenario tagging. If this exporter emits
-        the same triple multiple times, scenario tag insertion can fail with
-        `UNIQUE constraint failed: t_tag.data_id, t_tag.object_id`.
-
-        To keep insertion idempotent and stable, collapse records by that key
-        while preserving the richest metadata encountered.
-        """
+        """Remove duplicate property records without merging distinct bands."""
         if not records:
             return records
 
@@ -482,6 +474,7 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
                 str(rec.get("name", "")).strip(),
                 str(rec.get("property", "")).strip(),
                 _normalize_value(rec.get("value")),
+                rec.get("band") or 1,
             )
             if key not in seen:
                 seen[key] = dict(rec)
@@ -796,12 +789,16 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
         """Insert t_memo_data entries for property records carrying a '+memo' key."""
         if self.db is None:
             return
-        memo_records = [(r["name"], r["property"], r["value"], r["+memo"]) for r in records if r.get("+memo")]
+        memo_records = [
+            (r["name"], r["property"], r["value"], r.get("band") or 1, r["+memo"])
+            for r in records
+            if r.get("+memo")
+        ]
         if not memo_records:
             return
         class_id = self.db.get_class_id(class_enum)
         memo_inserts: list[tuple[int, str]] = []
-        for obj_name, prop_alias, value, memo_text in memo_records:
+        for obj_name, prop_alias, value, band, memo_text in memo_records:
             data_ids = self.db._db.fetchall(
                 """
                 SELECT d.data_id
@@ -809,9 +806,11 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
                 INNER JOIN t_membership m ON d.membership_id = m.membership_id
                 INNER JOIN t_object o ON m.child_object_id = o.object_id
                 INNER JOIN t_property p ON d.property_id = p.property_id
+                LEFT JOIN t_band b ON b.data_id = d.data_id
                 WHERE o.class_id = ? AND o.name = ? AND p.name = ? AND d.value = ?
+                  AND COALESCE(b.band_id, 1) = ?
                 """,
-                (class_id, obj_name, prop_alias, value),
+                (class_id, obj_name, prop_alias, value, band),
             )
             for (data_id,) in data_ids:
                 memo_inserts.append((data_id, memo_text))
@@ -1146,7 +1145,7 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
                     # Build the exact filename this run would have written, mirroring the
                     # logic in export_time_series so we never pick a file from a different
                     # solve_year when multiple years share the same output directory.
-                    ts_metadata: dict[str, Any] = dict(ts_key.features.items())
+                    ts_metadata: dict[str, Any] = {}
                     if self.config.model_name is not None:
                         ts_metadata["model_name"] = self.config.model_name
                     if self.solve_year is not None:
@@ -1155,12 +1154,10 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
                         ts_metadata["horizon_year"] = self.config.horizon_year
                     if self.weather_year is not None:
                         ts_metadata["weather_year"] = self.weather_year
-                    category_suffix = self._get_time_series_filename_suffix(component)
                     expected_filename = generate_csv_filename(
                         ts_key.name,
                         component_class,
                         ts_metadata,
-                        suffix=category_suffix,
                         time_series=resolved_ts,
                     )
 
@@ -1177,15 +1174,7 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
                                 continue
                             if re.search(r"_grid_[0-9a-f]{64}(?:_imports|_exports)?\.csv$", filename):
                                 continue
-                            candidate_suffix = next(
-                                (
-                                    suffix
-                                    for suffix in ("imports", "exports")
-                                    if filename.endswith(f"_{suffix}.csv")
-                                ),
-                                None,
-                            )
-                            if candidate_suffix == category_suffix:
+                            if not filename.endswith(("_imports.csv", "_exports.csv")):
                                 matched_file = filename
                                 break
 
@@ -1496,14 +1485,6 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
             return None
         return ts
 
-    @staticmethod
-    def _get_time_series_filename_suffix(component: Any) -> str | None:
-        """Return a filename suffix for special generator categories."""
-        category = (getattr(component, "ext", None) or {}).get("r2x_category")
-        if isinstance(category, str) and category.casefold() in {"imports", "exports"}:
-            return category.casefold()
-        return None
-
     def export_time_series(self) -> Result[None, str]:
         """Export all time series data from the system to CSV files and update property references."""
         all_components_with_ts = []
@@ -1524,39 +1505,15 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
 
         logger.debug(f"Found {len(ts_metadata)} time series keys total")
 
-        def _grouping_key(item: tuple[Any, Any]) -> tuple[Any, ...]:
-            """Group by component class plus variable/time identity fields.
-
-            Including component class avoids mixing identically named series
-            across different component types.
-            """
-            component, ts_key = item
-            initial_ts = getattr(ts_key, "initial_timestamp", None)
-            resolution = getattr(ts_key, "resolution", None)
-            return (
-                type(component).__name__,
-                ts_key.name,
-                str(initial_ts),
-                str(resolution),
-                tuple(sorted(ts_key.features.items())),
-                self._get_time_series_filename_suffix(component) or "",
-            )
-
-        ts_metadata_sorted = sorted(ts_metadata, key=_grouping_key)
-
         csv_filepaths: list[Path] = []
         output_dir = get_output_directory(self.config, self.system, output_path=self.output_path)
+        self._exported_time_series_files.clear()
+        series_by_file: dict[str, list[tuple[str, SingleTimeSeries | NonSequentialTimeSeries]]] = {}
+        names_by_file: dict[str, dict[str, tuple[str, SingleTimeSeries | NonSequentialTimeSeries]]] = {}
+        target_year = self.solve_year or getattr(self.config, "horizon_year", None)
 
-        for group_key, group_items in groupby(ts_metadata_sorted, key=_grouping_key):
-            (
-                component_class,
-                field_name,
-                _initial_ts_str,
-                _resolution_str,
-                features_tuple,
-                category_suffix,
-            ) = group_key
-            metadata_dict = dict(features_tuple)
+        for component, ts_key in ts_metadata:
+            metadata_dict: dict[str, Any] = {}
             if self.config.model_name is not None:
                 metadata_dict["model_name"] = self.config.model_name
             if self.solve_year is not None:
@@ -1565,34 +1522,48 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
                 metadata_dict["horizon_year"] = self.config.horizon_year
             if self.weather_year is not None:
                 metadata_dict["weather_year"] = self.weather_year
-            time_series_groups: dict[str, list[tuple[str, Any]]] = {}
-            for component, ts_key in group_items:
-                ts = self._resolve_matching_time_series(component, ts_key)
-                if ts is None:
-                    continue
-                filename = generate_csv_filename(
-                    field_name,
-                    component_class,
-                    metadata_dict,
-                    suffix=category_suffix or None,
-                    time_series=ts,
-                )
-                time_series_groups.setdefault(filename, []).append((component.name, ts))
-
-            if not time_series_groups:
-                logger.debug("No time series data collected for group {}, skipping CSV.", field_name)
+            ts = self._resolve_matching_time_series(component, ts_key)
+            if ts is None:
                 continue
+            filename = generate_csv_filename(
+                ts_key.name, type(component).__name__, metadata_dict, time_series=ts
+            )
+            names = names_by_file.setdefault(filename, {})
+            normalized_name = component.name.casefold()
+            if normalized_name == "datetime":
+                return Err(f"Component name '{component.name}' conflicts with the DateTime column.")
+            previous = names.get(normalized_name)
+            if previous is not None:
+                old_name, old_ts = previous
+                if (
+                    old_name != component.name
+                    or not time_series_timestamps_match(old_ts, ts, target_year)
+                    or not np.array_equal(old_ts.data, ts.data, equal_nan=True)
+                ):
+                    return Err(
+                        f"Conflicting time series for column '{component.name}' in {filename}; "
+                        "cannot export multiple profiles with the same name."
+                    )
+                continue
+            series = series_by_file.setdefault(filename, [])
+            if series and not time_series_timestamps_match(series[0][1], ts, target_year):
+                return Err(
+                    f"Time series timestamps differ for '{series[0][0]}' and '{component.name}' in {filename}; "
+                    "cannot combine these profiles without changing their values."
+                )
+            names[normalized_name] = (component.name, ts)
+            series.append((component.name, ts))
 
-            target_year = self.solve_year or getattr(self.config, "horizon_year", None)
-            for filename, time_series_data in time_series_groups.items():
-                filepath = output_dir / filename
-                result = export_time_series_csv(filepath, time_series_data, target_year=target_year)
+        for filename, series in series_by_file.items():
+            filepath = output_dir / filename
+            result = export_time_series_csv(filepath, series, target_year=target_year)
 
-                if result.is_err():
-                    assert isinstance(result, Err)
-                    logger.error(f"Failed to export time series: {result.error}")
-                    return Err(f"Time series export failed: {result.error}")
-                csv_filepaths.append(filepath)
+            if result.is_err():
+                assert isinstance(result, Err)
+                logger.error(f"Failed to export time series: {result.error}")
+                return Err(f"Time series export failed: {result.error}")
+            self._exported_time_series_files.add(filename)
+            csv_filepaths.append(filepath)
 
         logger.info(f"Exported {len(csv_filepaths)} time series files to {output_dir}")
         return Ok(None)
@@ -1626,6 +1597,16 @@ class PLEXOSExporter(Plugin[PLEXOSConfig]):
 
         for filename in os.listdir(time_series_dir):
             if filename.endswith(".csv"):
+                base, marker, old_suffix = filename.removesuffix(".csv").rpartition("_grid_")
+                digest = old_suffix.removesuffix("_imports").removesuffix("_exports")
+                if (
+                    marker
+                    and len(digest) == 64
+                    and all(char in "0123456789abcdef" for char in digest)
+                    and f"{base}.csv" in self._exported_time_series_files
+                ):
+                    logger.warning("Ignoring superseded time series file {}; file remains on disk", filename)
+                    continue
                 file_path = os.path.join("Data", filename)
                 datafile_obj = PLEXOSDatafile(
                     name=filename.removesuffix(".csv"),

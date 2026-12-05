@@ -1,8 +1,7 @@
 """Utility functions for PLEXOS exporter."""
 
 import csv
-import hashlib
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -61,17 +60,12 @@ def generate_csv_filename(
     *,
     time_series: SingleTimeSeries | NonSequentialTimeSeries | None = None,
 ) -> str:
-    """Generate a CSV filename with distinct names for non-sequential timestamp grids."""
+    """Generate a CSV filename from the component, field and model metadata."""
     safe_field = field_name.replace(" ", "_").replace("/", "_")
 
     metadata_suffix = build_metadata_suffix(metadata)
     category_suffix = f"_{suffix}" if suffix else ""
-    grid_suffix = ""
-    if isinstance(time_series, NonSequentialTimeSeries):
-        timestamps = "\n".join(format_datetime(timestamp) for timestamp in time_series.timestamps)
-        grid_suffix = f"_grid_{hashlib.sha256(timestamps.encode()).hexdigest()}"
-
-    return f"{component_class}_{safe_field}_{metadata_suffix}{grid_suffix}{category_suffix}.csv"
+    return f"{component_class}_{safe_field}_{metadata_suffix}{category_suffix}.csv"
 
 
 def format_datetime(dt: datetime) -> str:
@@ -97,6 +91,54 @@ def _in_year(timestamp: datetime, target_year: int | None) -> datetime:
         return timestamp.replace(year=target_year)
     except ValueError:
         return timestamp.replace(year=target_year, day=28)
+
+
+def _comparable_timestamp(timestamp: datetime) -> tuple[datetime, timedelta | None]:
+    """Treat explicit UTC and timezone-free UTC timestamps as equivalent."""
+    offset = timestamp.utcoffset()
+    return timestamp.replace(tzinfo=None), offset if offset else None
+
+
+def _time_series_timestamps(
+    ts: SingleTimeSeries | NonSequentialTimeSeries, target_year: int | None
+) -> list[datetime]:
+    if isinstance(ts, NonSequentialTimeSeries):
+        return [_in_year(timestamp, target_year) for timestamp in ts.timestamps]
+    initial = _in_year(ts.initial_timestamp, target_year)
+    if ts.name == "hydro_budget" and ts.resolution == timedelta(days=30):
+        return _calendar_month_timestamps(initial, len(ts.data))
+    return [initial + i * ts.resolution for i in range(len(ts.data))]
+
+
+def time_series_timestamps_match(
+    first: SingleTimeSeries | NonSequentialTimeSeries,
+    other: SingleTimeSeries | NonSequentialTimeSeries,
+    target_year: int | None,
+) -> bool:
+    """Compare the timestamps that two series would write to the same CSV."""
+    if first is other:
+        return True
+    if len(first.data) != len(other.data):
+        return False
+    if isinstance(first, SingleTimeSeries) and isinstance(other, SingleTimeSeries) and len(first.data) > 1:
+        first_monthly = first.name == "hydro_budget" and first.resolution == timedelta(days=30)
+        other_monthly = other.name == "hydro_budget" and other.resolution == timedelta(days=30)
+        first_start = _in_year(first.initial_timestamp, target_year)
+        other_start = _in_year(other.initial_timestamp, target_year)
+        same_timezone = first_start.tzinfo == other_start.tzinfo or (
+            first_start.tzinfo in (None, UTC) and other_start.tzinfo in (None, UTC)
+        )
+        if first_monthly == other_monthly and same_timezone:
+            if first_monthly:
+                first_start = first_start.replace(day=1)
+                other_start = other_start.replace(day=1)
+            return (
+                _comparable_timestamp(first_start) == _comparable_timestamp(other_start)
+                and first.resolution == other.resolution
+            )
+    return [_comparable_timestamp(t) for t in _time_series_timestamps(first, target_year)] == [
+        _comparable_timestamp(t) for t in _time_series_timestamps(other, target_year)
+    ]
 
 
 def export_time_series_csv(
@@ -126,28 +168,20 @@ def export_time_series_csv(
 
     _, first_ts = time_series_data[0]
     data_length = len(first_ts.data)
+    column_names: set[str] = {"datetime"}
 
     for comp_name, ts in time_series_data:
+        if comp_name.casefold() in column_names:
+            raise ValueError(f"Duplicate time series column name: {comp_name}")
+        column_names.add(comp_name.casefold())
         if len(ts.data) != data_length:
             raise ValueError(
                 f"Time series length mismatch: {comp_name} has {len(ts.data)} points, expected {data_length}"
             )
+        if not time_series_timestamps_match(first_ts, ts, target_year):
+            raise ValueError(f"Time series timestamps differ: {comp_name} does not match the first column")
 
-    if isinstance(first_ts, NonSequentialTimeSeries):
-        timestamps = list(first_ts.timestamps)
-        for comp_name, ts in time_series_data:
-            if not isinstance(ts, NonSequentialTimeSeries) or list(ts.timestamps) != timestamps:
-                raise ValueError(
-                    f"Time series timestamps differ: {comp_name} does not match the first column"
-                )
-        datetime_values = [_in_year(timestamp, target_year) for timestamp in timestamps]
-    else:
-        initial_timestamp = _in_year(first_ts.initial_timestamp, target_year)
-        resolution = first_ts.resolution
-        if first_ts.name == "hydro_budget" and resolution == timedelta(days=30):
-            datetime_values = _calendar_month_timestamps(initial_timestamp, data_length)
-        else:
-            datetime_values = [initial_timestamp + (i * resolution) for i in range(data_length)]
+    datetime_values = _time_series_timestamps(first_ts, target_year)
 
     with open(filepath, "w", newline="") as csvfile:
         writer = csv.writer(csvfile)

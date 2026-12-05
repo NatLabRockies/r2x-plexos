@@ -343,8 +343,8 @@ def test_deduplicate_property_records_float_normalization():
     assert {r["value"] for r in result} == {50.0, 99.0}
 
 
-def test_deduplicate_property_records_merges_fields():
-    """Duplicate name/property/value rows merge metadata into one record."""
+def test_deduplicate_property_records_preserves_distinct_bands():
+    """Equal values in different bands remain distinct."""
     config = PLEXOSConfig(model_name="Base", horizon_year=2024)
     sys = System(name="test")
     ctx = PluginContext(config=config, system=sys)
@@ -369,10 +369,15 @@ def test_deduplicate_property_records_merges_fields():
         },
     ]
     result = exporter._deduplicate_property_records(records)
-    assert len(result) == 1
-    assert result[0]["band"] == 2
-    assert result[0]["timeslice"] == "Peak"
-    assert result[0]["datafile_text"] == "file.csv"
+    assert result == records
+
+
+def test_deduplicate_property_records_treats_default_band_as_one():
+    exporter = PLEXOSExporter()
+    implicit = {"name": "Gen1", "property": "Rating", "value": 50.0}
+    explicit = {**implicit, "band": 1}
+
+    assert exporter._deduplicate_property_records([implicit, explicit]) == [explicit]
 
 
 def test_deduplicate_property_records_normalizes_numeric_strings():
