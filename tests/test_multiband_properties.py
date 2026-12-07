@@ -2,8 +2,9 @@
 
 from typing import cast
 
-from r2x_core import DataFile, DataStore, PluginContext
+from r2x_core import DataFile, DataStore, PluginContext, System
 from r2x_plexos import PLEXOSConfig, PLEXOSParser, PLEXOSPropertyValue, scenario_priority
+from r2x_plexos.exporter import PLEXOSExporter
 from r2x_plexos.models.generator import PLEXOSGenerator
 
 
@@ -147,3 +148,80 @@ def test_multiband_with_scenario_priority_no_scenarios():
         assert result == {1: 50.0, 2: 100.0, 3: 200.0, 4: 400.0, 5: 800.0}, (
             f"Multi-band property without scenarios should return all bands even with priority context, got {result}"
         )
+
+
+def test_export_preserves_equal_b2b_values_in_distinct_bands(template_db, tmp_path):
+    from plexosdb import PlexosDB
+
+    def bands(values, memo_first=False):
+        return PLEXOSPropertyValue.from_records(
+            [
+                {"band": band, "value": value, **({"memo": "band one"} if band == 1 and memo_first else {})}
+                for band, value in enumerate(values, start=1)
+            ]
+        )
+
+    expected = {
+        "Offer Quantity": [50.0, 50.0, 150.0],
+        "Offer Price": [41.918, 45.384, 45.384],
+        "Pump Bid Quantity": [50.0, 50.0, 150.0],
+        "Pump Bid Price": [45.93, 42.4475, 42.4475],
+    }
+    system = System(name="test")
+    system.add_component(
+        PLEXOSGenerator(
+            name="b2b",
+            category="source_b2b",
+            units=1,
+            max_capacity=250.0,
+            rating=250.0,
+            offer_quantity=bands(expected["Offer Quantity"], memo_first=True),
+            offer_price=bands(expected["Offer Price"]),
+            pump_bid_quantity=bands(expected["Pump Bid Quantity"]),
+            pump_bid_price=bands(expected["Pump Bid Price"]),
+        )
+    )
+    exporter = cast(
+        PLEXOSExporter,
+        PLEXOSExporter.from_context(
+            PluginContext(system=system, config=PLEXOSConfig(model_name="Base", horizon_year=2026))
+        ),
+    )
+    exporter.db = template_db
+    exporter.output_path = str(tmp_path)
+    assert exporter.prepare_export().is_ok()
+    assert exporter.postprocess_export().is_ok()
+
+    db = PlexosDB.from_xml(xml_path=tmp_path / "Base_2026.xml")
+    rows = db._db.fetchall(
+        """
+        SELECT p.name, COALESCE(b.band_id, 1), d.value,
+               (SELECT COUNT(*) FROM t_tag t WHERE t.data_id = d.data_id)
+        FROM t_data d
+        JOIN t_property p ON p.property_id = d.property_id
+        JOIN t_membership m ON m.membership_id = d.membership_id
+        JOIN t_object o ON o.object_id = m.child_object_id
+        LEFT JOIN t_band b ON b.data_id = d.data_id
+        WHERE o.name = ? AND m.parent_class_id = 1
+          AND p.name IN ('Offer Quantity', 'Offer Price', 'Pump Bid Quantity', 'Pump Bid Price')
+        """,
+        ("b2b",),
+    )
+    for property_name, values in expected.items():
+        assert sorted(
+            (band, float(value), tags) for name, band, value, tags in rows if name == property_name
+        ) == [(band, value, 1) for band, value in enumerate(values, start=1)]
+    memos = db._db.fetchall(
+        """
+        SELECT COALESCE(b.band_id, 1), md.value
+        FROM t_memo_data md
+        JOIN t_data d ON d.data_id = md.data_id
+        JOIN t_property p ON p.property_id = d.property_id
+        JOIN t_membership m ON m.membership_id = d.membership_id
+        JOIN t_object o ON o.object_id = m.child_object_id
+        LEFT JOIN t_band b ON b.data_id = d.data_id
+        WHERE o.name = ? AND p.name = 'Offer Quantity'
+        """,
+        ("b2b",),
+    )
+    assert memos == [(1, "band one")]

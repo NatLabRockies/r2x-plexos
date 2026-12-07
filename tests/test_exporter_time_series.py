@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+import csv
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import patch
 
@@ -42,7 +43,9 @@ def test_export_time_series_csv_error(mocker):
         pass
 
     sys.get_component_types.return_value = [DummyType]
-    sys.get_components.return_value = [mocker.Mock(name="comp")]
+    component = mocker.Mock()
+    component.name = "comp"
+    sys.get_components.return_value = [component]
     sys.has_time_series.return_value = True
 
     ts_key = mocker.Mock()
@@ -50,7 +53,9 @@ def test_export_time_series_csv_error(mocker):
     ts_key.features = {}
     ts_key.initial_timestamp = None
     sys.list_time_series_keys.return_value = [ts_key]
-    sys.list_time_series.return_value = [mocker.Mock()]
+    ts = mocker.Mock()
+    ts.data = [1.0]
+    sys.list_time_series.return_value = [ts]
     mocker.patch("r2x_plexos.exporter.export_time_series_csv", return_value=Err("fail"))
 
     ctx = PluginContext(config=config, system=sys)
@@ -144,7 +149,9 @@ def test_export_time_series_with_weather_and_solve_year(mocker, tmp_path):
     ts_key.name = "max_active_power"
     ts_key.features = {}
     sys_mock.list_time_series_keys.return_value = [ts_key]
-    sys_mock.get_time_series_by_key.return_value = mocker.Mock()
+    ts = mocker.Mock()
+    ts.data = [1.0]
+    sys_mock.list_time_series.return_value = [ts]
 
     data_dir = tmp_path / "Data"
     data_dir.mkdir()
@@ -265,7 +272,7 @@ def test_export_time_series_separates_same_ts_key_by_component_class(mocker, tmp
     assert any(name.startswith("PLEXOSPurchaser_max_active_power_") for name in exported_paths)
 
 
-def test_export_time_series_separates_imports_with_suffix(mocker, tmp_path):
+def test_export_time_series_combines_imports_with_same_property(mocker, tmp_path):
     config = PLEXOSConfig(model_name="Base", horizon_year=2024)
     sys = mocker.Mock()
 
@@ -317,9 +324,8 @@ def test_export_time_series_separates_imports_with_suffix(mocker, tmp_path):
 
     assert result.is_ok()
     exported_paths = [call.args[0].name for call in export_csv.call_args_list]
-    assert len(exported_paths) == 2
-    assert any(path.endswith("_imports.csv") for path in exported_paths)
-    assert any(path.endswith(".csv") and not path.endswith("_imports.csv") for path in exported_paths)
+    assert exported_paths == ["PLEXOSGenerator_hydro_budget_Base_2024.csv"]
+    assert {name for name, _ in export_csv.call_args.args[1]} == {"Hydro", "can-imports"}
 
 
 def test_export_time_series_prefers_resolution_match(mocker, tmp_path):
@@ -797,8 +803,7 @@ def test_monthly_fuel_price_series_is_exported_and_linked_to_price(template_db, 
     assert csvs[0].name in str(prices[0]["datafile_name"] or prices[0]["text"])
 
 
-def test_fuel_price_series_keep_distinct_timestamp_grids(template_db, tmp_path):
-    """Fuel prices share a CSV only when their timestamp grids match."""
+def test_fuel_price_series_share_one_normal_filename(template_db, tmp_path):
     from infrasys.time_series_models import NonSequentialTimeSeries
     from plexosdb import ClassEnum
 
@@ -810,7 +815,6 @@ def test_fuel_price_series_keep_distinct_timestamp_grids(template_db, tmp_path):
     expected = {
         "NG_Zone1": (monthly, [1.0, 2.0, 3.0]),
         "NG_Zone2": (monthly, [4.0, 5.0, 6.0]),
-        "NG_Zone3": ([monthly[0], datetime(2035, 2, 2), monthly[2]], [7.0, 8.0, 9.0]),
     }
     for name, (timestamps, values) in expected.items():
         fuel = PLEXOSFuel(name=name, category="NG")
@@ -828,7 +832,7 @@ def test_fuel_price_series_keep_distinct_timestamp_grids(template_db, tmp_path):
     assert exporter.postprocess_export().is_ok()
 
     csvs = list((tmp_path / "Data").glob("PLEXOSFuel_fuel_price_*.csv"))
-    assert len(csvs) == 2
+    assert [f.name for f in csvs] == ["PLEXOSFuel_fuel_price_Base_2035.csv"]
     for name, (timestamps, values) in expected.items():
         prices = template_db.get_object_properties(ClassEnum.Fuel, name, property_names="Price")
         assert len(prices) == 1
@@ -838,3 +842,145 @@ def test_fuel_price_series_keep_distinct_timestamp_grids(template_db, tmp_path):
         column = rows[0].index(name)
         assert [row[0] for row in rows[1:]] == [timestamp.isoformat() for timestamp in timestamps]
         assert [float(row[column]) for row in rows[1:]] == values
+
+
+def test_generator_series_with_different_features_share_csv_and_links(template_db, tmp_path):
+    from plexosdb import ClassEnum
+
+    system = System(name="test")
+    values_by_name = {"Existing": [1.0, 2.0], "Allocated": [3.0, 4.0]}
+    for name, values in values_by_name.items():
+        gen = PLEXOSGenerator(name=name, category="renewable", units=1, rating=10.0)
+        system.add_component(gen)
+        features = {"zonal_to_nodal": True, "weather_year": 2012} if name == "Allocated" else {}
+        initial = datetime(2012, 1, 1) if name == "Existing" else datetime(2026, 1, 1, tzinfo=UTC)
+        system.add_time_series(
+            SingleTimeSeries.from_array(
+                values,
+                name="max_active_power",
+                initial_timestamp=initial,
+                resolution=timedelta(hours=1),
+            ),
+            gen,
+            **features,
+        )
+
+    exporter = cast(
+        PLEXOSExporter,
+        PLEXOSExporter.from_context(
+            PluginContext(system=system, config=PLEXOSConfig(model_name="ei_2026", horizon_year=2026))
+        ),
+    )
+    exporter.db = template_db
+    exporter.output_path = str(tmp_path)
+    data_dir = tmp_path / "Data"
+    data_dir.mkdir()
+    stale = data_dir / f"PLEXOSGenerator_max_active_power_ei_2026_2026_grid_{'a' * 64}.csv"
+    stale.write_text("DateTime,stale\n")
+    assert exporter.prepare_export().is_ok()
+    assert exporter.postprocess_export().is_ok()
+
+    output = data_dir / "PLEXOSGenerator_max_active_power_ei_2026_2026.csv"
+    assert output.exists()
+    assert stale.exists()
+    assert set(data_dir.glob("*.csv")) == {output, stale}
+    assert stale.stem not in template_db.list_objects_by_class(ClassEnum.DataFile)
+    with output.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 2
+    assert set(rows[0]) == {"DateTime", *values_by_name}
+    for name, values in values_by_name.items():
+        assert [float(row[name]) for row in rows] == values
+        props = template_db.get_object_properties(ClassEnum.Generator, name, property_names="Rating")
+        assert len(props) == 1
+        assert output.name in str(props[0]["datafile_name"] or props[0]["text"])
+
+
+@pytest.mark.parametrize("conflict", ["none", "values", "timestamps"])
+def test_repeated_generator_series_name_deduplicates_only_identical_values(tmp_path, conflict):
+    system = System(name="test")
+    gen = PLEXOSGenerator(name="Generator", category="renewable", units=1, rating=10.0)
+    system.add_component(gen)
+    for feature, values in ((False, [1.0, 2.0]), (True, [1.0, 3.0] if conflict == "values" else [1.0, 2.0])):
+        resolution = timedelta(minutes=30) if feature and conflict == "timestamps" else timedelta(hours=1)
+        system.add_time_series(
+            SingleTimeSeries.from_array(
+                values,
+                name="max_active_power",
+                initial_timestamp=datetime(2026, 1, 1),
+                resolution=resolution,
+            ),
+            gen,
+            zonal_to_nodal=feature,
+        )
+    exporter = cast(
+        PLEXOSExporter,
+        PLEXOSExporter.from_context(
+            PluginContext(system=system, config=PLEXOSConfig(model_name="ei_2026", horizon_year=2026))
+        ),
+    )
+    exporter.output_path = str(tmp_path)
+    result = exporter.export_time_series()
+    if conflict != "none":
+        assert result.is_err()
+        assert "Generator" in str(result)
+    else:
+        assert result.is_ok()
+        csv_path = next((tmp_path / "Data").glob("PLEXOSGenerator_max_active_power_*.csv"))
+        with csv_path.open(newline="") as stream:
+            rows = list(csv.reader(stream))
+        assert rows[0] == ["DateTime", "Generator"]
+        assert [float(row[1]) for row in rows[1:]] == [1.0, 2.0]
+
+
+def test_generator_series_with_incompatible_timestamps_fails_without_writing_files(tmp_path):
+    system = System(name="test")
+    expected = {"Hourly": (timedelta(hours=1), [1.0, 2.0]), "HalfHourly": (timedelta(minutes=30), [3.0, 4.0])}
+    for name, (resolution, values) in expected.items():
+        gen = PLEXOSGenerator(name=name, category="renewable", units=1, rating=10.0)
+        system.add_component(gen)
+        system.add_time_series(
+            SingleTimeSeries.from_array(
+                values,
+                name="max_active_power",
+                initial_timestamp=datetime(2026, 1, 1),
+                resolution=resolution,
+            ),
+            gen,
+        )
+    exporter = cast(
+        PLEXOSExporter,
+        PLEXOSExporter.from_context(
+            PluginContext(system=system, config=PLEXOSConfig(model_name="ei_2026", horizon_year=2026))
+        ),
+    )
+    exporter.output_path = str(tmp_path)
+    result = exporter.export_time_series()
+    assert result.is_err()
+    assert "timestamp" in str(result).lower()
+    assert not list((tmp_path / "Data").glob("*.csv"))
+
+
+@pytest.mark.parametrize("names", [("DateTime",), ("Wind", "WIND")])
+def test_export_rejects_case_insensitive_duplicate_csv_columns(tmp_path, names):
+    system = System(name="test")
+    for name in names:
+        gen = PLEXOSGenerator(name=name, category="renewable", units=1, rating=10.0)
+        system.add_component(gen)
+        system.add_time_series(
+            SingleTimeSeries.from_array(
+                [1.0, 2.0],
+                name="max_active_power",
+                initial_timestamp=datetime(2026, 1, 1),
+                resolution=timedelta(hours=1),
+            ),
+            gen,
+        )
+    exporter = cast(
+        PLEXOSExporter,
+        PLEXOSExporter.from_context(
+            PluginContext(system=system, config=PLEXOSConfig(model_name="ei_2026", horizon_year=2026))
+        ),
+    )
+    exporter.output_path = str(tmp_path)
+    assert exporter.export_time_series().is_err()

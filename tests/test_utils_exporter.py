@@ -1,11 +1,12 @@
 """Tests for exporter utility helpers."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from infrasys import System
-from infrasys.time_series_models import SingleTimeSeries
+from infrasys.time_series_models import NonSequentialTimeSeries, SingleTimeSeries
 
 from r2x_plexos.models.generator import PLEXOSGenerator
 from r2x_plexos.plugin_config import PLEXOSConfig
@@ -53,6 +54,53 @@ def test_export_time_series_csv_mismatched_lengths(tmp_path: Path, sample_time_s
     filepath = tmp_path / "mismatch.csv"
     with pytest.raises(ValueError, match="Time series length mismatch"):
         export_time_series_csv(filepath, [("first", sample_time_series), ("second", extra)])
+
+
+def test_export_time_series_csv_combines_regular_and_nonsequential_after_year_shift(tmp_path: Path):
+    regular = SingleTimeSeries.from_array(
+        [1.0, 2.0], "test", datetime(2012, 1, 1), resolution=timedelta(hours=1)
+    )
+    irregular = NonSequentialTimeSeries.from_array(
+        [3.0, 4.0],
+        timestamps=[datetime(2026, 1, 1, hour, tzinfo=UTC) for hour in range(2)],
+        name="test",
+    )
+    filepath = tmp_path / "combined.csv"
+    assert export_time_series_csv(filepath, [("A", regular), ("B", irregular)], target_year=2026).is_ok()
+    assert filepath.read_text().splitlines() == [
+        "DateTime,A,B",
+        "2026-01-01T00:00:00,1.0,3.0",
+        "2026-01-01T01:00:00,2.0,4.0",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("initial", "resolution"),
+    [(datetime(2026, 1, 1, 1), timedelta(hours=1)), (datetime(2026, 1, 1), timedelta(minutes=30))],
+)
+def test_export_time_series_csv_rejects_regular_timestamp_mismatches(tmp_path, initial, resolution):
+    first = SingleTimeSeries.from_array([1.0, 2.0], "test", datetime(2026, 1, 1), timedelta(hours=1))
+    other = SingleTimeSeries.from_array([3.0, 4.0], "test", initial, resolution)
+    path = tmp_path / "out.csv"
+    with pytest.raises(ValueError, match="timestamps"):
+        export_time_series_csv(path, [("A", first), ("B", other)])
+    assert not path.exists()
+
+
+def test_export_time_series_csv_rejects_daylight_saving_mismatch(tmp_path):
+    utc = SingleTimeSeries.from_array(
+        [1.0] * 100, "test", datetime(2026, 1, 1, tzinfo=UTC), timedelta(days=1)
+    )
+    local = SingleTimeSeries.from_array(
+        [1.0] * 100, "test", datetime(2026, 1, 1, tzinfo=ZoneInfo("Europe/London")), timedelta(days=1)
+    )
+    with pytest.raises(ValueError, match="timestamps"):
+        export_time_series_csv(tmp_path / "out.csv", [("A", utc), ("B", local)])
+
+
+def test_export_time_series_csv_rejects_duplicate_column_names(tmp_path, sample_time_series):
+    with pytest.raises(ValueError, match="Duplicate"):
+        export_time_series_csv(tmp_path / "out.csv", [("A", sample_time_series), ("a", sample_time_series)])
 
 
 def test_export_time_series_csv_success(tmp_path: Path, sample_time_series: SingleTimeSeries):

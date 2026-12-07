@@ -105,6 +105,12 @@ errors.
 The exporter writes XML and any exported time-series CSVs. Its filename is built
 from model, horizon and optional weather-year metadata. Existing output reuse is
 not an idempotence guarantee; use a fresh output directory when comparing runs.
+Components of the same class and time-series name share one normally named CSV,
+even when their other metadata differs. Identical repeated columns are written
+once. Conflicting profiles with the same column name or incompatible output
+timestamps cause an export error rather than overwriting or changing data.
+For banded properties, equal values in different bands are retained as separate
+rows; duplicate values within the same band are deduplicated.
 The supported template keys and their XML filenames are declared in
 [configuration source](https://github.com/NatLabRockies/r2x-plexos/blob/main/src/r2x_plexos/plugin_config.py), and templates are supplied by
 [plexosdb](https://github.com/NatLabRockies/plexosdb).
