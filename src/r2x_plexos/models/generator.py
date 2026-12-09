@@ -156,8 +156,7 @@ class PLEXOSGenerator(PLEXOSObject):
         int,
         Field(
             alias="Commit",
-            description="If the generator is committed at time zero",
-            json_schema_extra={"enum": [0, 1]},
+            description="Number of committed units; -1 means the commitment is optimized.",
         ),
     ] = 0
     controllable_inflow: Annotated[
