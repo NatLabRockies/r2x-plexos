@@ -62,6 +62,50 @@ def test_parser_indexes_property_query_join_key(db_with_reserve_collection_prope
     assert any("SEARCH data USING INDEX idx_t_data_membership_id" in row[-1] for row in plan)
 
 
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [(0, [1, 1, 1, 2, 2]), (1, [1, 0, 0, 2, 2])],
+)
+def test_datetime_datafile_missing_value_method(db_base, tmp_path, method, expected):
+    db = db_base
+    (tmp_path / "daily.csv").write_text(
+        "DateTime,Hydro\n2024-01-01T00:00,1\n2024-01-01T01:00,\n2024-01-01T03:00,2\n"
+    )
+    db.add_object(ClassEnum.DataFile, "HydroProfile")
+    db.add_property(
+        ClassEnum.DataFile,
+        "HydroProfile",
+        "Filename",
+        value=0,
+        datafile_text="daily.csv",
+    )
+    db.add_attribute(
+        ClassEnum.DataFile,
+        "HydroProfile",
+        attribute_name="Missing Value Method",
+        attribute_value=method,
+    )
+    db.add_object(ClassEnum.Generator, "Hydro")
+    data_id = db.add_property(ClassEnum.Generator, "Hydro", "Fixed Load", value=0)
+    db._db.execute(
+        "INSERT INTO t_tag (object_id, data_id, action_id) VALUES (?, ?, ?)",
+        (db.get_object_id(ClassEnum.DataFile, "HydroProfile"), data_id, 1),
+    )
+    parser = cast(
+        PLEXOSParser,
+        PLEXOSParser.from_context(
+            PluginContext(config=PLEXOSConfig(model_name="Base"), store=DataStore(path=tmp_path))
+        ),
+    )
+    parser.db = db
+
+    result = parser.run()
+    generator = result.system.get_component(PLEXOSGenerator, "Hydro")
+    values = result.system.get_time_series(generator, name="max_active_power").data
+
+    assert values[:5].tolist() == expected
+
+
 @pytest.mark.slow
 def test_plexos_parser_system(parser_system):
     assert parser_system is not None

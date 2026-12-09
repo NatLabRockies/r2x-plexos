@@ -228,10 +228,13 @@ def extract_file_data(
     default_initial_time: datetime | None = None,
     year: int | None = None,
     timeslices: list["PLEXOSTimeslice"] | None = None,
+    zero_missing_values: bool = False,
 ) -> ParsedFileData:
     """Extract all time series from a CSV file."""
     df = load_csv_cached(path)
     file_type = detect_file_type(df, timeslices)
+    if isinstance(file_type, DatetimeComponentsFile):
+        return _parse_datetime_components_file(df, default_initial_time, year, zero_missing_values)
     return parse_file(file_type, df, default_initial_time, year)
 
 
@@ -479,6 +482,15 @@ def _(
     default_initial_time: datetime | None = None,
     year: int | None = None,
 ) -> dict[str, SingleTimeSeries]:
+    return _parse_datetime_components_file(df, default_initial_time, year)
+
+
+def _parse_datetime_components_file(
+    df: pl.LazyFrame,
+    default_initial_time: datetime | None,
+    year: int | None,
+    zero_missing_values: bool = False,
+) -> dict[str, SingleTimeSeries]:
     """Parse DateTime values as hourly samples, holding each value until the next."""
     if year is None:
         raise ValueError("Year must be provided for Datetime files.")
@@ -512,7 +524,8 @@ def _(
         for date_obj, row in dated_rows:
             if date_obj >= year_end:
                 break
-            if row[component] is None:
+            raw_value = row[component]
+            if raw_value is None and not zero_missing_values:
                 continue
 
             elapsed = date_obj - year_start
@@ -521,7 +534,7 @@ def _(
             end = max(0, hour_index + bool(remainder))
             hourly_values[start:end] = [value] * (end - start)
             start = end
-            value = safe_float_conversion(row[component])
+            value = 0.0 if raw_value is None else safe_float_conversion(raw_value)
 
         hourly_values[start:] = [value] * (total_hours - start)
 

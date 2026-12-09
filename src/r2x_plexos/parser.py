@@ -21,6 +21,7 @@ from infrasys.exceptions import ISNotStored
 from infrasys.time_series_models import SingleTimeSeries
 from loguru import logger
 from plexosdb import ClassEnum, PlexosDB
+from plexosdb.exceptions import NotFoundError
 
 from r2x_core import Err, Ok, Plugin, Result, System
 from r2x_core.utils import get_fpath
@@ -1672,12 +1673,26 @@ class PLEXOSParser(Plugin[PLEXOSConfig]):
         extraction_year = horizon_datetime[0].year if horizon_datetime else reference_year
         initial_time = datetime(extraction_year, 1, 1)
 
+        zero_missing_values = False
+        if self.db is not None:
+            try:
+                missing_value_method = self.db.get_attribute(
+                    ClassEnum.DataFile,
+                    object_name=ref.datafile_component_name,
+                    attribute_name="Missing Value Method",
+                )[0]
+            except (NotFoundError, AssertionError):
+                pass
+            else:
+                zero_missing_values = missing_value_method == 1
+
         if str(file_path) not in self._parsed_files_cache:
             self._parsed_files_cache[str(file_path)] = extract_file_data(
                 path=str(file_path),
                 default_initial_time=initial_time,
                 year=extraction_year,
                 timeslices=timeslices,
+                zero_missing_values=zero_missing_values,
             )
 
         file_map = self._parsed_files_cache[str(file_path)]
