@@ -91,6 +91,105 @@ def test_datetime_datafile_missing_value_method(db_base, tmp_path, method, expec
         "INSERT INTO t_tag (object_id, data_id, action_id) VALUES (?, ?, ?)",
         (db.get_object_id(ClassEnum.DataFile, "HydroProfile"), data_id, 1),
     )
+@pytest.mark.parametrize("system_membership", [True, False])
+@pytest.mark.parametrize("tagged_row_first", [True, False])
+def test_unselected_scenario_datafile_tag_does_not_override_csv(
+    db_base, tmp_path, system_membership, tagged_row_first
+):
+    db = db_base
+    db.add_object(ClassEnum.Generator, "Hydro")
+    db.add_object(ClassEnum.Scenario, "RT Scenario")
+    if not system_membership:
+        db._db.execute(
+            "DELETE FROM t_membership WHERE child_object_id = ?",
+            (db.get_object_id(ClassEnum.Scenario, "RT Scenario"),),
+        )
+    db.add_object(ClassEnum.DataFile, "Generation")
+    db.add_property(ClassEnum.DataFile, "Generation", "Filename", value=0, datafile_text="missing.csv")
+    if not tagged_row_first:
+        db.add_property(ClassEnum.Generator, "Hydro", "Fixed Load", value=0, datafile_text="hydro.csv")
+    data_id = db.add_property(ClassEnum.Generator, "Hydro", "Fixed Load", value=0, scenario="RT Scenario")
+    datafile_id = db.get_object_id(ClassEnum.DataFile, "Generation")
+    db._db.execute(
+        "INSERT INTO t_tag (object_id, data_id, action_id) VALUES (?, ?, ?)",
+        (datafile_id, data_id, 1),
+    )
+    if tagged_row_first:
+        db.add_property(ClassEnum.Generator, "Hydro", "Fixed Load", value=0, datafile_text="hydro.csv")
+    (tmp_path / "hydro.csv").write_text("Month,Day,Period,Hydro\n1,1,1,0.939\n1,1,2,1.005\n")
+    parser = cast(
+        PLEXOSParser,
+        PLEXOSParser.from_context(
+            PluginContext(config=PLEXOSConfig(model_name="Base"), store=DataStore(path=tmp_path))
+        ),
+    )
+    parser.db = db
+    rows = list(db.iterate_properties(class_enum=ClassEnum.Generator))
+    if system_membership:
+        assert any(row.get("scenario_name") == "RT Scenario" for row in rows)
+    result = parser.run()
+    generator = result.system.get_component(PLEXOSGenerator, "Hydro")
+    assert generator.fixed_load == pytest.approx(1.005)
+    assert result.system.has_time_series(generator)
+    ts = result.system.get_time_series(generator, name="max_active_power")
+    assert ts.data[:2].tolist() == [0.939, 1.005]
+    assert all(ref.datafile_component_name != "Generation" for ref in parser.time_series_references)
+    prop = generator.get_property_value("fixed_load")
+    assert any(row.scenario_name == "RT Scenario" for row in prop.entries.values())
+
+
+@pytest.mark.parametrize("reference_kind", ["constant", "text", "datafile", "variable"])
+def test_orphan_scenario_only_property_is_not_applied(db_base, tmp_path, reference_kind):
+    db = db_base
+    db.add_object(ClassEnum.Generator, "Hydro")
+    scenario_id = db.add_object(ClassEnum.Scenario, "Unused", collection_enum=False)
+    data_id = db.add_property(
+        ClassEnum.Generator,
+        "Hydro",
+        "Fixed Load",
+        value=999,
+        scenario="Unused",
+        datafile_text="missing.csv" if reference_kind == "text" else None,
+    )
+    if reference_kind in ("datafile", "variable"):
+        reference_class = ClassEnum.DataFile if reference_kind == "datafile" else ClassEnum.Variable
+        reference_id = db.add_object(reference_class, "UnusedReference")
+        db._db.execute(
+            "INSERT INTO t_tag (object_id, data_id, action_id) VALUES (?, ?, ?)",
+            (reference_id, data_id, 1),
+        )
+    parser = cast(
+        PLEXOSParser,
+        PLEXOSParser.from_context(
+            PluginContext(config=PLEXOSConfig(model_name="Base"), store=DataStore(path=tmp_path))
+        ),
+    )
+    parser.db = db
+
+    result = parser.run()
+    generator = result.system.get_component(PLEXOSGenerator, "Hydro")
+
+    assert generator.fixed_load != 999
+    assert not result.system.has_time_series(generator)
+    assert not parser.time_series_references
+    assert (scenario_id,) in db._db.query("SELECT object_id FROM t_tag WHERE data_id = ?", (data_id,))
+
+
+def test_multiple_scenario_tags_preserve_selected_and_unselected_entries(db_base, tmp_path):
+    from plexosdb import CollectionEnum
+
+    db = db_base
+    db.add_object(ClassEnum.Generator, "Hydro")
+    db.add_object(ClassEnum.Scenario, "Selected")
+    unused_id = db.add_object(ClassEnum.Scenario, "Unused", collection_enum=False)
+    db.add_membership(ClassEnum.Model, ClassEnum.Scenario, "Base", "Selected", CollectionEnum.Scenarios)
+    data_id = db.add_property(
+        ClassEnum.Generator, "Hydro", "Fixed Load", value=0, scenario="Selected", datafile_text="hydro.csv"
+    )
+    db._db.execute(
+        "INSERT INTO t_tag (object_id, data_id, action_id) VALUES (?, ?, ?)", (unused_id, data_id, 1)
+    )
+    (tmp_path / "hydro.csv").write_text("Month,Day,Period,Hydro\n1,1,1,0.939\n1,1,2,1.005\n")
     parser = cast(
         PLEXOSParser,
         PLEXOSParser.from_context(
@@ -104,6 +203,11 @@ def test_datetime_datafile_missing_value_method(db_base, tmp_path, method, expec
     values = result.system.get_time_series(generator, name="max_active_power").data
 
     assert values[:5].tolist() == expected
+    prop = generator.get_property_value("fixed_load")
+
+    assert generator.fixed_load == pytest.approx(1.005)
+    assert result.system.has_time_series(generator)
+    assert {row.scenario_name for row in prop.entries.values()} == {"Selected", "Unused"}
 
 
 @pytest.mark.slow

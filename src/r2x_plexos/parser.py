@@ -12,6 +12,7 @@ from importlib.metadata import version
 from importlib.resources import files
 from operator import itemgetter
 from pathlib import Path
+from string import Template
 from time import perf_counter
 from typing import Any
 from uuid import UUID
@@ -22,6 +23,7 @@ from infrasys.time_series_models import SingleTimeSeries
 from loguru import logger
 from plexosdb import ClassEnum, PlexosDB
 from plexosdb.exceptions import NotFoundError
+from plexosdb.db_constants import PROPERTY_QUERY
 
 from r2x_core import Err, Ok, Plugin, Result, System
 from r2x_core.utils import get_fpath
@@ -59,6 +61,9 @@ from .utils_plexosdb import (
 __version__ = version("r2x_plexos")
 
 SCENARIO_ORDER = files("r2x_plexos.sql").joinpath("scenario_read_order.sql").read_text(encoding="utf-8-sig")
+PROPERTY_SCENARIO_TAGS = Template(
+    files("r2x_plexos.sql").joinpath("property_scenario_tags.sql").read_text(encoding="utf-8-sig")
+).substitute(property_query=Template(PROPERTY_QUERY).substitute(where_clause=""))
 HYDRO_TS_NAME_MAP: dict[str, str] = {
     "fixed_load": "max_active_power",
     "min_provision": "requirement",
@@ -376,7 +381,9 @@ class PLEXOSParser(Plugin[PLEXOSConfig]):
 
             property_query_started = perf_counter()
             property_count = 0
-            for prop in self.db.iterate_properties():
+            for prop in self.db._db.iter_dicts(PROPERTY_SCENARIO_TAGS):
+                # Scenario tags apply even when the Scenario has no membership.
+                prop["scenario_name"] = prop.pop("tagged_scenario_name")
                 property_count += 1
                 parent_class = prop.get("parent_class")
                 object_id = prop.get("object_id")
@@ -384,7 +391,7 @@ class PLEXOSParser(Plugin[PLEXOSConfig]):
                 if not object_id or not isinstance(object_id, int):
                     continue
 
-                prop_dict: dict[str, Any] = prop  # type: ignore[assignment]
+                prop_dict: dict[str, Any] = prop
 
                 if parent_class and parent_class != "System":
                     collection_properties_by_object[object_id].append(prop_dict)
