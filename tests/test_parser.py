@@ -91,6 +91,8 @@ def test_datetime_datafile_missing_value_method(db_base, tmp_path, method, expec
         "INSERT INTO t_tag (object_id, data_id, action_id) VALUES (?, ?, ?)",
         (db.get_object_id(ClassEnum.DataFile, "HydroProfile"), data_id, 1),
     )
+
+
 @pytest.mark.parametrize("system_membership", [True, False])
 @pytest.mark.parametrize("tagged_row_first", [True, False])
 def test_unselected_scenario_datafile_tag_does_not_override_csv(
@@ -202,7 +204,7 @@ def test_multiple_scenario_tags_preserve_selected_and_unselected_entries(db_base
     generator = result.system.get_component(PLEXOSGenerator, "Hydro")
     values = result.system.get_time_series(generator, name="max_active_power").data
 
-    assert values[:5].tolist() == expected
+    assert values[:5].tolist() == [0.939, 1.005, 0.0, 0.0, 0.0]
     prop = generator.get_property_value("fixed_load")
 
     assert generator.fixed_load == pytest.approx(1.005)

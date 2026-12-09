@@ -22,8 +22,8 @@ from infrasys.exceptions import ISNotStored
 from infrasys.time_series_models import SingleTimeSeries
 from loguru import logger
 from plexosdb import ClassEnum, PlexosDB
-from plexosdb.exceptions import NotFoundError
 from plexosdb.db_constants import PROPERTY_QUERY
+from plexosdb.exceptions import NotFoundError
 
 from r2x_core import Err, Ok, Plugin, Result, System
 from r2x_core.utils import get_fpath
