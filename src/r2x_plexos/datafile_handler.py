@@ -228,10 +228,13 @@ def extract_file_data(
     default_initial_time: datetime | None = None,
     year: int | None = None,
     timeslices: list["PLEXOSTimeslice"] | None = None,
+    zero_missing_values: bool = False,
 ) -> ParsedFileData:
     """Extract all time series from a CSV file."""
     df = load_csv_cached(path)
     file_type = detect_file_type(df, timeslices)
+    if isinstance(file_type, DatetimeComponentsFile):
+        return _parse_datetime_components_file(df, default_initial_time, year, zero_missing_values)
     return parse_file(file_type, df, default_initial_time, year)
 
 
@@ -479,7 +482,16 @@ def _(
     default_initial_time: datetime | None = None,
     year: int | None = None,
 ) -> dict[str, SingleTimeSeries]:
-    """Parse a file with DateTime column."""
+    return _parse_datetime_components_file(df, default_initial_time, year)
+
+
+def _parse_datetime_components_file(
+    df: pl.LazyFrame,
+    default_initial_time: datetime | None,
+    year: int | None,
+    zero_missing_values: bool = False,
+) -> dict[str, SingleTimeSeries]:
+    """Parse DateTime values as hourly samples, holding each value until the next."""
     if year is None:
         raise ValueError("Year must be provided for Datetime files.")
 
@@ -492,61 +504,39 @@ def _(
     if datetime_col is None:
         raise ValueError("Datetime column not found in file")
 
-    filtered_rows = []
+    dated_rows = []
     for row in collected_df.iter_rows(named=True):
         date_obj = parse_datetime_string(row[datetime_col])
-        if date_obj is not None and date_obj.year == year:
-            row_with_parsed_date = dict(row)
-            row_with_parsed_date["_parsed_datetime"] = date_obj
-            filtered_rows.append(row_with_parsed_date)
+        if date_obj is not None:
+            dated_rows.append((date_obj, row))
+    dated_rows.sort(key=lambda item: item[0])
 
     component_columns = [col for col in collected_df.columns if col.lower() != "datetime"]
     ts_map: dict[str, SingleTimeSeries] = {}
     year_start = datetime(year=year, month=1, day=1)
-    month_ranges = get_month_hour_ranges(year)
-
-    month_counts = {}
-    for row in filtered_rows:
-        date_obj = row["_parsed_datetime"]
-        month = date_obj.month
-        if month not in month_counts:
-            month_counts[month] = 0
-        month_counts[month] += 1
-
-    is_monthly_data = sum(1 for count in month_counts.values() if count == 1) >= len(month_counts) / 2
+    hour = timedelta(hours=1)
+    year_end = year_start + total_hours * hour
 
     for component in component_columns:
         hourly_values = [0.0] * total_hours
+        start = 0
+        value = 0.0
+        for date_obj, row in dated_rows:
+            if date_obj >= year_end:
+                break
+            raw_value = row[component]
+            if raw_value is None and not zero_missing_values:
+                continue
 
-        if is_monthly_data:
-            monthly_values = {}
+            elapsed = date_obj - year_start
+            hour_index, remainder = divmod(elapsed, hour)
+            # A change between hourly sample times takes effect at the next sample.
+            end = max(0, hour_index + bool(remainder))
+            hourly_values[start:end] = [value] * (end - start)
+            start = end
+            value = 0.0 if raw_value is None else safe_float_conversion(raw_value)
 
-            for row in filtered_rows:
-                if component not in row or row[component] is None:
-                    continue
-
-                date_obj = row["_parsed_datetime"]
-                month = date_obj.month
-                component_value = safe_float_conversion(row[component])
-
-                if month not in monthly_values:
-                    monthly_values[month] = component_value
-
-            for month, value in monthly_values.items():
-                for hour_idx in month_ranges[month]:
-                    if hour_idx < total_hours:
-                        hourly_values[hour_idx] = value
-        else:
-            for row in filtered_rows:
-                if component not in row or row[component] is None:
-                    continue
-
-                date_obj = row["_parsed_datetime"]
-                component_value = safe_float_conversion(row[component])
-                hour_index = int((date_obj - year_start).total_seconds() / 3600)
-
-                if 0 <= hour_index < total_hours:
-                    hourly_values[hour_index] = component_value
+        hourly_values[start:] = [value] * (total_hours - start)
 
         ts_map[component] = create_time_series(hourly_values, "value", initial_time)
 

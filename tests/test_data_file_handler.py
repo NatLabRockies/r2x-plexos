@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from fractions import Fraction
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
@@ -698,7 +699,85 @@ def test_parse_datetime_components_file(datetime_components_dataframe: pl.LazyFr
     assert ts1.data[0] == 100.0
     assert ts1.data[1] == 110.0
     assert ts1.data[2] == 120.0
+    assert ts1.data[3] == 120.0
+    assert ts1.data[-1] == 120.0
     assert ts2.data[0] == 200.0
+
+
+def test_datetime_daily_csv_values_hold_until_next_row(tmp_path: Path) -> None:
+    path = tmp_path / "daily.csv"
+    path.write_text("DateTime,g\n2023-01-01T00:00,1.5\n2023-01-02T00:00,2\n")
+
+    values = extract_file_data(str(path), year=2023)["g"].data
+
+    assert (values[:24] == 1.5).all()
+    assert (values[24:] == 2).all()
+
+
+def test_datetime_monthly_csv_holds_across_year_and_missing_months(tmp_path: Path) -> None:
+    path = tmp_path / "monthly.csv"
+    path.write_text(
+        "DateTime,g\n2024-01-01T00:00,9\n2023-02-01T00:00,2\n2022-12-01T00:00,1\n2023-04-01T00:00,3\n"
+    )
+
+    values = extract_file_data(str(path), year=2023)["g"].data
+
+    assert (values[:744] == 1).all()
+    assert (values[744:2160] == 2).all()
+    assert (values[2160:] == 3).all()
+
+
+def test_datetime_values_are_held_per_component_at_hour_boundaries() -> None:
+    df = pl.LazyFrame(
+        {
+            "DateTime": [
+                "2024-02-29T01:30",
+                "2024-02-29T00:30",
+                "2023-12-31T23:00",
+                "2024-02-29T01:15",
+            ],
+            "A": [3.0, 2.0, 1.0, 2.5],
+            "B": [None, 5.0, None, 6.0],
+        }
+    )
+
+    result = parse_file(DatetimeComponentsFile(), df, year=2024)
+    a = result["A"].data
+    b = result["B"].data
+    feb_29 = (31 + 28) * 24
+
+    assert len(a) == 8784
+    assert a[feb_29 - 1 : feb_29 + 4].tolist() == [1, 1, 2, 3, 3]
+    assert b[feb_29 - 1 : feb_29 + 4].tolist() == [0, 0, 5, 6, 6]
+    assert a[-1] == 3
+    assert b[-1] == 6
+
+
+def test_datetime_rows_only_before_or_after_year() -> None:
+    df = pl.LazyFrame(
+        {
+            "DateTime": ["2024-01-01T00:00", "2022-12-31T23:00", "2022-01-01T00:00"],
+            "A": [9.0, 2.0, 1.0],
+        }
+    )
+
+    values = parse_file(DatetimeComponentsFile(), df, year=2023)["A"].data
+
+    assert (values == 2).all()
+
+
+def test_datetime_duplicate_timestamps_use_last_value() -> None:
+    df = pl.LazyFrame(
+        {
+            "DateTime": ["2023-01-01T01:00", "2023-01-01T01:00"],
+            "A": [1.0, 2.0],
+        }
+    )
+
+    values = parse_file(DatetimeComponentsFile(), df, year=2023)["A"].data
+
+    assert values[0] == 0
+    assert (values[1:] == 2).all()
 
 
 def test_parse_datetime_components_file_no_year(datetime_components_dataframe: pl.LazyFrame) -> None:
