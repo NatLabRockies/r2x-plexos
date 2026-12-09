@@ -46,9 +46,11 @@ it.
 While a priority is set, entries from scenarios the Model does not select are
 ignored everywhere a value is chosen: scalar values, time-series references, Data
 File filenames and Variable profiles. A property whose only data belongs to such
-scenarios resolves to `None`, and the parser keeps the field's default. Properties
-stored as `PLEXOSPropertyValue` keep every entry, so the exporter writes unselected
-scenarios back. A numeric property without data files, variables or bands is stored
+scenarios resolves to `None`, and the parser keeps the field's default. Scenario
+names are read directly from Scenario tags, even when the Scenario has no
+membership. Data File object tags do not bypass this selection.
+Properties stored as `PLEXOSPropertyValue` keep every entry, so the exporter
+writes unselected scenarios back. A numeric property without data files, variables or bands is stored
 as its resolved number only, so its other scenario entries are not exported.
 
 The scenario/horizon helpers currently use module-level state. Their context
