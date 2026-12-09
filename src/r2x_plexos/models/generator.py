@@ -157,8 +157,9 @@ class PLEXOSGenerator(PLEXOSObject):
         Field(
             alias="Commit",
             description="Number of committed units; -1 means the commitment is optimized.",
+            ge=-1,
         ),
-    ] = 0
+    ] = -1
     controllable_inflow: Annotated[
         float | int,
         PLEXOSProperty(units="%"),
