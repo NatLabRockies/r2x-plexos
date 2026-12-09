@@ -57,6 +57,14 @@ per-system storage. Prefer scoped inspection and avoid assuming concurrent
 models have isolated selection state. Read the [selection implementation](https://github.com/NatLabRockies/r2x-plexos/blob/main/src/r2x_plexos/models/context.py)
 before designing concurrent workflows.
 
+## DateTime data files
+
+For a Data File with a `DateTime` column, the parser samples each component
+hourly. A value remains in effect until that component's next non-empty value,
+including across month and year boundaries. A value from before the requested
+year is carried into it; hours before the first available value remain zero.
+This applies equally to daily, monthly and irregularly spaced rows.
+
 ## Why relationships are supplemental attributes
 
 A Generator-to-Node or Region-to-Generator collection is a relationship, not
