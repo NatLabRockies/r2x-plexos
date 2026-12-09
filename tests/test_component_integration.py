@@ -1,9 +1,28 @@
 import pytest
 from infrasys import Component
+from pydantic import ValidationError
 
 from r2x_plexos import horizon, scenario_and_horizon, scenario_priority
 from r2x_plexos.models.generator import PLEXOSGenerator
 from r2x_plexos.models.property import PLEXOSPropertyValue
+
+
+@pytest.mark.parametrize("commit", [-1, 0, 1, 3])
+def test_generator_commit_is_a_unit_count_in_model_and_schema(commit):
+    generator = PLEXOSGenerator(name="GEN", commit=commit)
+    schema = PLEXOSGenerator.model_json_schema()["properties"]["Commit"]
+
+    assert generator.commit == commit
+    assert "enum" not in schema
+    assert "units" in schema["description"]
+    assert "-1" in schema["description"]
+
+
+def test_generator_commit_defaults_to_optimized_and_rejects_invalid_counts():
+    assert PLEXOSGenerator(name="GEN").commit == -1
+
+    with pytest.raises(ValidationError, match="greater than or equal to -1"):
+        PLEXOSGenerator(name="GEN", commit=-2)
 
 
 @pytest.mark.parametrize(
