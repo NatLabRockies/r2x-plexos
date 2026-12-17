@@ -460,7 +460,7 @@ def _rewrite_horizon_attributes_for_weather_year(
     if "Chrono Step Count" in updated:
         lower_name = horizon_name.lower()
 
-        # Fullyear horizon
+        # Full-year horizons use the number of days in the calendar year.
         if (
             lower_name.startswith(f"base_{weather_year}".lower())
             and "_m" not in lower_name
@@ -469,7 +469,7 @@ def _rewrite_horizon_attributes_for_weather_year(
             if is_overlap:
                 updated["Chrono Step Count"] = 363.0 if is_leap else 362.0
             else:
-                updated["Chrono Step Count"] = 365.0 if is_leap else 364.0
+                updated["Chrono Step Count"] = 366.0 if is_leap else 365.0
 
         # February monthly horizon
         elif "_m2_" in lower_name or lower_name.endswith("_m2"):
