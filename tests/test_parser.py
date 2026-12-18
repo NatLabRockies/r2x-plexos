@@ -1171,6 +1171,69 @@ def test_validate_inputs_no_horizon(db_base, tmp_path):
     assert result is not None
 
 
+@pytest.mark.parametrize(
+    ("reeds_8760_leap_year", "expected_hours", "expected_last_timestamp"),
+    [
+        (False, 8784, "2024-12-31 23:00:00"),
+        (True, 8760, "2024-12-30 23:00:00"),
+    ],
+)
+def test_parser_reeds_8760_leap_year_horizon(
+    db_base, tmp_path, reeds_8760_leap_year, expected_hours, expected_last_timestamp
+):
+    from datetime import datetime
+
+    from plexosdb import ClassEnum
+
+    from r2x_plexos.utils_simulation import datetime_to_ole_date
+
+    db = db_base
+    for attribute, value in (
+        ("Chrono Date From", datetime_to_ole_date(datetime(2024, 1, 1))),
+        ("Chrono Step Type", 2),
+        ("Chrono Step Count", 366),
+    ):
+        db.add_attribute(
+            ClassEnum.Horizon,
+            "Year",
+            attribute_name=attribute,
+            attribute_value=value,
+        )
+
+    config = PLEXOSConfig(
+        model_name="Base",
+        horizon_year=2024,
+        reeds_8760_leap_year=reeds_8760_leap_year,
+    )
+    parser = cast(
+        PLEXOSParser,
+        PLEXOSParser.from_context(PluginContext(config=config, store=DataStore(path=tmp_path))),
+    )
+    parser.db = db
+    parser.model_name = config.model_name
+
+    result = parser.validate_inputs()
+    assert result.is_ok()
+    assert parser._horizon_start is not None
+    assert parser._horizon_end is not None
+
+    csv_path = tmp_path / "reeds_profile.csv"
+    csv_path.write_text(
+        "DateTime,load\n2024-01-01T00:00:00,1\n2024-12-30T23:00:00,2\n",
+        encoding="utf-8",
+    )
+    profile = parser._get_or_parse_timeseries(
+        str(csv_path),
+        "load",
+        reference_year=2024,
+        horizon_datetime=(parser._horizon_start, parser._horizon_end),
+    )
+
+    assert len(profile.data) == expected_hours
+    actual_last_timestamp = parser._horizon_start + (len(profile.data) - 1) * profile.resolution
+    assert str(actual_last_timestamp) == expected_last_timestamp
+
+
 def test_build_components_with_unknown_class(db_base, tmp_path):
     """Test component building with unsupported PLEXOS class - lines 369-373."""
     db = db_base
