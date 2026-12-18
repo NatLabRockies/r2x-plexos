@@ -860,7 +860,7 @@ def test_static_full_year_horizon_rewrite_leap_year():
     )
 
     assert result["Step Count"] == 366.0
-    assert result["Chrono Step Count"] == 365.0
+    assert result["Chrono Step Count"] == 366.0
 
 
 # Test overlap
@@ -946,6 +946,38 @@ def test_build_static_simulation_rewrites_names_for_weather_year():
 
     assert "model_2012" not in model_names
     assert "base_2012" not in horizon_names
+
+
+@pytest.mark.parametrize(("year", "expected_hours"), [(2026, 8760), (2024, 8784)])
+def test_static_full_year_horizon_preserves_hourly_profile(year, expected_hours):
+    from datetime import timedelta
+
+    from infrasys import SingleTimeSeries
+
+    from r2x_plexos.utils_parser import trim_timeseries_to_horizon
+    from r2x_plexos.utils_plexosdb import ole_date_to_datetime
+
+    defaults = {
+        **PLEXOSConfig.load_static_models(),
+        **PLEXOSConfig.load_static_horizons(),
+    }
+    result = build_plexos_simulation({"horizon_year": year}, defaults=defaults)
+
+    assert result.is_ok()
+    horizon = next(h for h in result.unwrap().horizons if h.name == f"base_{year}")
+    start = ole_date_to_datetime(horizon.chrono_date_from)
+    end = start + timedelta(days=int(horizon.chrono_step_count))
+    profile = SingleTimeSeries.from_array(
+        list(range(expected_hours)),
+        "hourly_profile",
+        start,
+        resolution=timedelta(hours=1),
+    )
+
+    trimmed = trim_timeseries_to_horizon(profile, start, end)
+
+    assert len(trimmed.data) == expected_hours
+    assert trimmed.data[-1] == expected_hours - 1
 
 
 def test_ingest_simulation_to_plexosdb_adds_model_attributes(tmp_path):

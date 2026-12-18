@@ -28,7 +28,7 @@ def trim_timeseries_to_horizon(
     horizon_start : datetime
         The start of the horizon period
     horizon_end : datetime
-        The end of the horizon period (inclusive)
+        The exclusive end of the horizon period
 
     Returns
     -------
