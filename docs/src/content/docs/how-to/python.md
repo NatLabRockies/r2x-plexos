@@ -61,6 +61,11 @@ Confirm that the output exists before using it downstream.
 A `DataStore` entry named `xml_file` takes precedence over `fpath`.
 `model_name` must name a Model object in that XML. `timeseries_dir`, when supplied, must be an existing directory.
 
+When parsing a PLEXOS case translated from ReEDS, set
+`reeds_8760_leap_year=True` in `PLEXOSConfig` to exclude December 31 from full
+leap-year horizons, matching ReEDS's 8,760-hour convention. Leave it disabled
+for ordinary PLEXOS cases.
+
 If you already manage input files through a Core store, supply a **list** of DataFile
 entries. This is an alternative to `fpath`, using the `xml_path` and `store` above:
 

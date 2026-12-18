@@ -1,5 +1,6 @@
 """Utils for parsing plexos XMLs."""
 
+import calendar
 import re
 from datetime import datetime
 from typing import cast
@@ -7,6 +8,18 @@ from typing import cast
 from infrasys.time_series_models import SingleTimeSeries
 
 from .models.base import PLEXOSRow
+
+
+def adjust_horizon_for_reeds_8760(
+    horizon_start: datetime, horizon_end: datetime
+) -> tuple[datetime, datetime]:
+    """Exclude December 31 from a full leap-year ReEDS horizon."""
+    year = horizon_start.year
+    if not calendar.isleap(year) or horizon_start != datetime(year, 1, 1):
+        return horizon_start, horizon_end
+    if horizon_end != datetime(year + 1, 1, 1):
+        return horizon_start, horizon_end
+    return horizon_start, datetime(year, 12, 31)
 
 
 def to_snake_case(name: str) -> str:

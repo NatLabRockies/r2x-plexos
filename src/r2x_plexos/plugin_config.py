@@ -29,6 +29,9 @@ class PLEXOSConfig(PluginConfig):
         Optional subdirectory containing time series files. If passed it must exist.
     horizon_year : int, optional
         Horizon year for the model simulation
+    reeds_8760_leap_year : bool, optional
+        When parsing a ReEDS-derived PLEXOS case, treat a full leap-year horizon as 365 days
+        because ReEDS omits December 31 from its 8,760-hour profiles. Defaults to False.
     weather_year : int, optional
         Optional weather-year metadata used by the exporter filename.
     output_path : str, optional
@@ -85,6 +88,16 @@ class PLEXOSConfig(PluginConfig):
         ),
     ] = None
     horizon_year: Annotated[int | None, Field(description="Horizon year", default=None)] = None
+    reeds_8760_leap_year: Annotated[
+        bool,
+        Field(
+            description=(
+                "When parsing ReEDS-derived PLEXOS cases, treat full leap-year horizons as 365 days "
+                "because ReEDS omits December 31 from its 8,760-hour profiles."
+            ),
+            default=False,
+        ),
+    ] = False
     weather_year: Annotated[int | None, Field(description="Weather year", default=None)] = None
     output_path: Annotated[str | None, Field(description="Alias for output directory", default=None)] = None
     template: Annotated[
