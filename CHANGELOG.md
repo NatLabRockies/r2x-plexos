@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.2](https://github.com/NatLabRockies/r2x-plexos/compare/v0.4.1...v0.4.2) (2026-12-19)
+
+
+### 🐛 Bug Fixes
+
+* address timestamp and filenaming issues on new z2n exports ([#122](https://github.com/NatLabRockies/r2x-plexos/issues/122)) ([0e9b04e](https://github.com/NatLabRockies/r2x-plexos/commit/0e9b04e3c7b57842cfcde4b3958ae7f54b839879))
+* handle ReEDS 8,760-hour leap years when parsing translated PLEXOS cases ([#132](https://github.com/NatLabRockies/r2x-plexos/issues/132)) ([207b0ee](https://github.com/NatLabRockies/r2x-plexos/commit/207b0eef294aaa112b07e71941f6d66e3621c2e6))
+* resolve datetime data files to hold values until the next timestamp ([#126](https://github.com/NatLabRockies/r2x-plexos/issues/126)) ([55ed553](https://github.com/NatLabRockies/r2x-plexos/commit/55ed553758599cf60f48fda1276f4401984910d3))
+* resolve excluded scenario tags overriding in-scope data file profiles ([#127](https://github.com/NatLabRockies/r2x-plexos/issues/127)) ([3604841](https://github.com/NatLabRockies/r2x-plexos/commit/3604841622dc352610f66d4584d794c2af9b372b))
+* resolve full-year PLEXOS horizons truncating hourly profiles ([#130](https://github.com/NatLabRockies/r2x-plexos/issues/130)) ([44fa30d](https://github.com/NatLabRockies/r2x-plexos/commit/44fa30d7c793af4d665113efe6eddb42f27d50bc))
+* update commit schema and description entries ([#128](https://github.com/NatLabRockies/r2x-plexos/issues/128)) ([2e701e9](https://github.com/NatLabRockies/r2x-plexos/commit/2e701e99dc0aaa78e3aa2274acbed817eff9ba5e))
+
 ## [0.4.1](https://github.com/NatLabRockies/r2x-plexos/compare/v0.4.0...v0.4.1) (2026-11-28)
 
 
