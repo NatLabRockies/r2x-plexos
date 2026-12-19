@@ -7,6 +7,7 @@ from infrasys.time_series_models import SingleTimeSeries
 
 from r2x_plexos.models.base import PLEXOSRow
 from r2x_plexos.utils_parser import (
+    adjust_horizon_for_reeds_8760,
     apply_action,
     apply_action_to_timeseries,
     create_plexos_row,
@@ -216,6 +217,19 @@ def test_trim_timeseries_to_horizon_happy_path(trim_ts):
     assert len(result.data) == 2
     assert float(result.data[0]) == pytest.approx(2.0)
     assert float(result.data[1]) == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected_end"),
+    [
+        (datetime(2024, 1, 1), datetime(2025, 1, 1), datetime(2024, 12, 31)),
+        (datetime(2023, 1, 1), datetime(2024, 1, 1), datetime(2024, 1, 1)),
+        (datetime(2024, 2, 1), datetime(2024, 3, 1), datetime(2024, 3, 1)),
+        (datetime(2024, 1, 1), datetime(2024, 12, 31), datetime(2024, 12, 31)),
+    ],
+)
+def test_adjust_horizon_for_reeds_8760_only_shortens_full_leap_year(start, end, expected_end):
+    assert adjust_horizon_for_reeds_8760(start, end) == (start, expected_end)
 
 
 def test_trim_timeseries_to_horizon_full_range(trim_ts):

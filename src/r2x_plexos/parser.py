@@ -46,6 +46,7 @@ from .models.variable import PLEXOSVariable
 from .plugin_config import PLEXOSConfig
 from .utils_mappings import PLEXOS_TYPE_MAP
 from .utils_parser import (
+    adjust_horizon_for_reeds_8760,
     apply_action,
     apply_action_to_timeseries,
     create_plexos_row,
@@ -344,6 +345,11 @@ class PLEXOSParser(Plugin[PLEXOSConfig]):
                 horizon_start: datetime
                 horizon_end: datetime
                 horizon_start, horizon_end = horizon_range
+                if self.config.reeds_8760_leap_year:
+                    adjusted_range = adjust_horizon_for_reeds_8760(horizon_start, horizon_end)
+                    if adjusted_range != (horizon_start, horizon_end):
+                        horizon_end = adjusted_range[1]
+                        logger.info("Applying ReEDS 8,760-hour leap-year horizon: excluding December 31")
                 # Validate that horizon year is reasonable relative to reference year
                 # If horizon is more than 5 years before reference year, ignore it
                 if self.config.horizon_year is not None and horizon_start.year < self.config.horizon_year - 5:
